@@ -6,56 +6,66 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
 
+  // Velocities are in pixels per frame at 60 frames a second, whatever the real frame rate is.
+  const FRAME = 1 / 60;
+  const TAU = Math.PI * 2;
+
   const MathUtils = {
     lerp: (a, b, t) => a + (b - a) * t,
     clamp: (v, min, max) => Math.min(Math.max(v, min), max),
     rand: (min, max) => min + Math.random() * (max - min),
-    randInt: (min, max) => Math.floor(MathUtils.rand(min, max + 1)),
     randItem: (arr) => arr[Math.floor(Math.random() * arr.length)],
-    deg2rad: (d) => d * Math.PI / 180,
-    rad2deg: (r) => r * 180 / Math.PI,
-    dist: (x1, y1, x2, y2) => Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2),
+    // 2D gradient noise, roughly -1 to 1.
     noise: (() => {
-      const p = new Uint8Array(512);
-      const perm = new Uint8Array(256);
-      for (let i = 0; i < 256; i++) perm[i] = i;
+      const perm = Uint8Array.from({ length: 256 }, (_, i) => i);
       for (let i = 255; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [perm[i], perm[j]] = [perm[j], perm[i]];
       }
-      for (let i = 0; i < 512; i++) p[i] = perm[i & 255];
+      const p = Uint8Array.from({ length: 512 }, (_, i) => perm[i & 255]);
       const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
-      const grad = (hash, x, y) => {
-        const h = hash & 3;
-        const u = h < 2 ? x : y;
-        const v = h < 2 ? y : x;
-        return ((h & 1) ? -u : u) + ((h & 2) ? -v : v);
-      };
+      const grad = (hash, x, y) => ((hash & 1) ? -x : x) + ((hash & 2) ? -y : y);
       return (x, y) => {
-        const X = Math.floor(x) & 255, Y = Math.floor(y) & 255;
-        x -= Math.floor(x); y -= Math.floor(y);
-        const u = fade(x), v = fade(y);
-        const a = p[X] + Y, b = p[X + 1] + Y;
+        const fx = Math.floor(x), fy = Math.floor(y);
+        const X = fx & 255, Y = fy & 255;
+        x -= fx; y -= fy;
+        const u = fade(x), a = p[X] + Y, b = p[X + 1] + Y;
         return MathUtils.lerp(
           MathUtils.lerp(grad(p[a], x, y), grad(p[b], x - 1, y), u),
           MathUtils.lerp(grad(p[a + 1], x, y - 1), grad(p[b + 1], x - 1, y - 1), u),
-          v
+          fade(y)
         );
       };
     })()
   };
 
+  const parsedColors = new Map();
+
   const Color = {
+    // Accepts { r, g, b, a }, [r, g, b, a] or any CSS colour string.
     parse: (color) => {
       if (Array.isArray(color)) return { r: color[0], g: color[1], b: color[2], a: color[3] ?? 1 };
-      if (typeof color === 'object' && color !== null && 'r' in color) return color;
-      const el = document.createElement('div');
-      el.style.color = color;
-      document.body.appendChild(el);
-      const computed = getComputedStyle(el).color;
-      document.body.removeChild(el);
-      const m = computed.match(/[\d.]+/g);
-      return m ? { r: +m[0], g: +m[1], b: +m[2], a: m[3] !== undefined ? +m[3] : 1 } : { r: 255, g: 255, b: 255, a: 1 };
+      if (typeof color === 'object' && color !== null) return { r: color.r, g: color.g, b: color.b, a: color.a ?? 1 };
+      if (!parsedColors.has(color)) parsedColors.set(color, Color._parseCss(color));
+      return { ...parsedColors.get(color) };
+    },
+    _parseCss: (css) => {
+      const hex = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.exec(css);
+      if (hex) {
+        const long = hex[1].length > 4 ? hex[1] : hex[1].replace(/./g, '$&$&');
+        const [r, g, b, a = 255] = long.match(/../g).map(v => parseInt(v, 16));
+        return { r, g, b, a: a / 255 };
+      }
+      if (!/^rgba?\([\d., ]+\)$/i.test(css)) {
+        // Names, hsl() and the rest: the browser already knows how to read them.
+        const el = document.createElement('div');
+        el.style.color = css;
+        document.body.appendChild(el);
+        css = getComputedStyle(el).color;
+        el.remove();
+      }
+      const [r = 255, g = 255, b = 255, a = 1] = (css.match(/[\d.]+/g) ?? []).map(Number);
+      return { r, g, b, a };
     },
     lerp: (a, b, t) => ({
       r: MathUtils.lerp(a.r, b.r, t),
@@ -63,36 +73,137 @@
       b: MathUtils.lerp(a.b, b.b, t),
       a: MathUtils.lerp(a.a, b.a, t),
     }),
-    toRgba: (c, alphaOverride) => {
-      const a = alphaOverride !== undefined ? alphaOverride : c.a;
-      return `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${a.toFixed(3)})`;
-    },
-    toHex: (c) => '#' + [c.r, c.g, c.b].map(v => Math.round(v).toString(16).padStart(2, '0')).join(''),
+    toRgba: (c, alpha = c.a) =>
+      `rgba(${Math.round(c.r)},${Math.round(c.g)},${Math.round(c.b)},${alpha.toFixed(3)})`,
     hsl2rgb: (h, s, l) => {
-      h /= 360; s /= 100; l /= 100;
-      let r, g, b;
-      if (s === 0) { r = g = b = l; }
-      else {
-        const hue2rgb = (p, q, t) => {
-          if (t < 0) t += 1;
-          if (t > 1) t -= 1;
-          if (t < 1 / 6) return p + (q - p) * 6 * t;
-          if (t < 1 / 2) return q;
-          if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-          return p;
-        };
-        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-        const pp = 2 * l - q;
-        r = hue2rgb(pp, q, h + 1 / 3);
-        g = hue2rgb(pp, q, h);
-        b = hue2rgb(pp, q, h - 1 / 3);
-      }
-      return { r: Math.round(r * 255), g: Math.round(g * 255), b: Math.round(b * 255), a: 1 };
-    }
+      s /= 100; l /= 100;
+      const channel = (n) => {
+        const k = (n + h / 30) % 12;
+        return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+      };
+      return { r: channel(0), g: channel(8), b: channel(4), a: 1 };
+    },
   };
 
+  const polygon = (points) => (ctx) => {
+    ctx.beginPath();
+    for (let i = 0; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    ctx.fill();
+  };
+  const around = (count, radius) => Array.from({ length: count }, (_, i) => {
+    const angle = (i / count) * TAU - Math.PI / 2;
+    return { x: Math.cos(angle) * radius(i), y: Math.sin(angle) * radius(i) };
+  });
+  const SPOKES = around(8, () => 0.5);
+
+  // Shapes that turn are drawn one unit wide, with the canvas scaled, turned and moved to suit.
+  // Round ones look the same at any angle, so they go straight where they belong, which is quicker.
+  // `area` is how much of the circle around it a shape fills, which sets how strongly it glows.
+  const Shapes = {
+    // No edge at all: the same blurred disc that glows are made of.
+    soft: { area: 0.5 },
+    circle: { area: 1, round: true, draw(ctx, x, y, size) { ctx.beginPath(); ctx.arc(x, y, size / 2, 0, TAU); ctx.fill(); } },
+    ring: {
+      area: 0.6, round: true,
+      draw(ctx, x, y, size) { ctx.beginPath(); ctx.arc(x, y, size / 2, 0, TAU); ctx.lineWidth = size * 0.15; ctx.stroke(); },
+    },
+    square: { area: 1.27, draw(ctx) { ctx.fillRect(-0.5, -0.5, 1, 1); } },
+    triangle: { area: 0.55, draw: polygon(around(3, () => 0.577)) },
+    star: { area: 0.42, draw: polygon(around(10, i => i % 2 ? 0.225 : 0.5)) },
+    spark: {
+      area: 0.46,
+      draw(ctx) {
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          ctx.moveTo(SPOKES[i].x, SPOKES[i].y);
+          ctx.lineTo(SPOKES[i + 4].x, SPOKES[i + 4].y);
+        }
+        ctx.lineWidth = 0.1;
+        ctx.stroke();
+      },
+    },
+  };
+
+  const RAMP_STEPS = 32;
+  const MAX_RAMPS = 256;
+  const GLOW_CELL = 64;
+
+  // The colours a particle passes through in its life, ready to hand to the canvas.
+  // Building these for every particle in every frame, and blurring each glow, is what used to be slow.
+  class Ramp {
+    constructor(stops) {
+      this.stops = stops;
+      const [first] = stops;
+      this.steps = stops.every(c => c.r === first.r && c.g === first.g && c.b === first.b) ? 1 : RAMP_STEPS;
+      this.solid = Array.from({ length: this.steps }, (_, i) => Color.toRgba(this.colorAt(i / Math.max(this.steps - 1, 1)), 1));
+      this._glows = null;
+    }
+
+    colorAt(t) {
+      const at = t * (this.stops.length - 1), i = Math.floor(at);
+      return Color.lerp(this.stops[i], this.stops[Math.min(i + 1, this.stops.length - 1)], at - i);
+    }
+
+    alphaAt(t) {
+      const at = t * (this.stops.length - 1), i = Math.floor(at), a = this.stops[i].a;
+      return i + 1 < this.stops.length ? a + (this.stops[i + 1].a - a) * (at - i) : a;
+    }
+
+    stepAt(t) { return Math.round(t * (this.steps - 1)); }
+
+    // A soft disc in each colour, side by side on one canvas. (Filling with a gradient each time is
+    // about as quick, but browsers dither gradients, and enough of them on one spot show a mesh.)
+    get glows() {
+      if (!this._glows) {
+        const canvas = this._glows = document.createElement('canvas');
+        canvas.width = GLOW_CELL * this.steps;
+        canvas.height = GLOW_CELL;
+        const ctx = canvas.getContext('2d'), cell = ctx.createImageData(GLOW_CELL, GLOW_CELL), { data } = cell;
+        for (let i = 0; i < GLOW_CELL * GLOW_CELL; i++) {
+          const x = (i % GLOW_CELL + 0.5) / GLOW_CELL * 2 - 1, y = (Math.floor(i / GLOW_CELL) + 0.5) / GLOW_CELL * 2 - 1;
+          // A Gaussian, cut off at three standard deviations.
+          data[i * 4 + 3] = 255 * Math.max(0, Math.exp(-4.5 * (x * x + y * y)) - 0.011);
+        }
+        for (let step = 0; step < this.steps; step++) {
+          const { r, g, b } = this.colorAt(step / Math.max(this.steps - 1, 1));
+          for (let i = 0; i < data.length; i += 4) { data[i] = r; data[i + 1] = g; data[i + 2] = b; }
+          ctx.putImageData(cell, step * GLOW_CELL, 0);
+        }
+      }
+      return this._glows;
+    }
+
+    drawSoft(ctx, t, x, y, radius) {
+      ctx.drawImage(this.glows, this.stepAt(t) * GLOW_CELL, 0, GLOW_CELL, GLOW_CELL, x - radius, y - radius, radius * 2, radius * 2);
+    }
+  }
+
+  const WHITE = [{ r: 255, g: 255, b: 255, a: 1 }];
+  const rampsByArray = new WeakMap();
+  const rampsByColor = new Map();
+
+  // Particles with the same colours share a ramp. Colours too close to tell apart count as the same,
+  // so giving every particle its own random colour does not build a new ramp for each.
+  function rampFor(colorStops) {
+    const source = colorStops && colorStops.length ? colorStops : WHITE;
+    let ramp = rampsByArray.get(source);
+    if (!ramp) {
+      const stops = source.map(Color.parse);
+      const key = stops.map(c => `${c.r >> 3},${c.g >> 3},${c.b >> 3},${c.a.toFixed(2)}`).join(';');
+      ramp = rampsByColor.get(key);
+      if (!ramp) {
+        if (rampsByColor.size >= MAX_RAMPS) rampsByColor.clear();
+        rampsByColor.set(key, ramp = new Ramp(stops));
+      }
+      rampsByArray.set(source, ramp);
+    }
+    return ramp;
+  }
+
+  const NONE = [];
+
   class Particle {
-    constructor(config) {
+    constructor(config = {}) {
       this.reset(config);
     }
 
@@ -106,48 +217,36 @@
       this.life = config.life ?? 1;
       this.maxLife = this.life;
       this.alive = true;
-      this.size = config.size ?? 4;
-      this.startSize = config.startSize ?? this.size;
+      this.startSize = config.startSize ?? config.size ?? 4;
       this.endSize = config.endSize ?? 0;
       this.rotation = config.rotation ?? 0;
       this.rotationSpeed = config.rotationSpeed ?? 0;
       this.mass = config.mass ?? 1;
       this.drag = config.drag ?? 0.99;
       this.bounce = config.bounce ?? 0;
-      this.colorStops = (config.colorStops && config.colorStops.length)
-        ? config.colorStops
-        : [{ r: 255, g: 255, b: 255, a: 1 }];
-      this.shape = config.shape ?? 'circle';
+      this.ramp = rampFor(config.colorStops);
+      this.shape = Object.hasOwn(Shapes, config.shape ?? '') ? config.shape : 'circle';
       this.customDraw = config.customDraw ?? null;
+      this.image = config.image ?? null;
       this.blendMode = config.blendMode ?? 'source-over';
       this.glowSize = config.glowSize ?? 0;
-      this.glowColor = config.glowColor ?? null;
+      this.glowRamp = config.glowColor ? rampFor([config.glowColor]) : null;
       this.trail = config.trail ?? false;
       this.trailLength = config.trailLength ?? 10;
-      this.trailPositions = [];
+      this.trailPoints = null;
+      this.trailHead = 0;
+      this.trailCount = 0;
       this.turbulence = config.turbulence ?? 0;
       this.turbulenceScale = config.turbulenceScale ?? 0.005;
       this.noiseOffset = Math.random() * 1000;
-      this.image = config.image ?? null;
-      this.data = config.data ?? {};
+      this.forces = config.forces ?? NONE;
+      this.behaviors = config.behaviors ?? NONE;
+      this.data = config.data ?? null;
     }
 
-    get progress() { return 1 - (this.life / this.maxLife); }
-
-    get currentColor() {
-      if (this.colorStops.length === 1) return this.colorStops[0];
-      const t = this.progress;
-      const segment = t * (this.colorStops.length - 1);
-      const idx = Math.floor(segment);
-      const localT = segment - idx;
-      const a = this.colorStops[Math.min(idx, this.colorStops.length - 1)];
-      const b = this.colorStops[Math.min(idx + 1, this.colorStops.length - 1)];
-      return Color.lerp(a, b, localT);
-    }
-
-    get currentSize() {
-      return MathUtils.lerp(this.startSize, this.endSize, this.progress);
-    }
+    get progress() { return 1 - this.life / this.maxLife; }
+    get currentColor() { return this.ramp.colorAt(this.progress); }
+    get currentSize() { return this.startSize + (this.endSize - this.startSize) * this.progress; }
 
     update(dt, forces, system) {
       if (!this.alive) return;
@@ -155,127 +254,95 @@
       if (this.life <= 0) { this.alive = false; return; }
 
       this.ax = 0; this.ay = 0;
-      for (const force of forces) force.apply(this, system);
+      for (let i = 0; i < forces.length; i++) forces[i].apply(this, system);
+      for (let i = 0; i < this.forces.length; i++) this.forces[i].apply(this, system);
 
       if (this.turbulence > 0) {
         const t = system.time * 0.001;
-        const nx = MathUtils.noise((this.x * this.turbulenceScale) + this.noiseOffset, t);
-        const ny = MathUtils.noise((this.y * this.turbulenceScale) + this.noiseOffset + 100, t);
-        this.ax += nx * this.turbulence;
-        this.ay += ny * this.turbulence;
+        this.ax += MathUtils.noise(this.x * this.turbulenceScale + this.noiseOffset, t) * this.turbulence;
+        this.ay += MathUtils.noise(this.y * this.turbulenceScale + this.noiseOffset + 100, t) * this.turbulence;
       }
 
-      this.vx = (this.vx + this.ax * dt) * Math.pow(this.drag, dt * 60);
-      this.vy = (this.vy + this.ay * dt) * Math.pow(this.drag, dt * 60);
+      const drag = Math.pow(this.drag, dt * 60);
+      this.vx = (this.vx + this.ax * dt) * drag;
+      this.vy = (this.vy + this.ay * dt) * drag;
       this.x += this.vx * dt * 60;
       this.y += this.vy * dt * 60;
       this.rotation += this.rotationSpeed * dt;
-
-      if (this.trail) {
-        this.trailPositions.unshift({ x: this.x, y: this.y });
-        if (this.trailPositions.length > this.trailLength) this.trailPositions.pop();
-      }
     }
 
-    draw(ctx) {
-      if (!this.alive) return;
-      const color = this.currentColor;
-      const size = this.currentSize;
-      if (size <= 0) return;
+    // Remembers where the particle is, overwriting the oldest point once the trail is full.
+    recordTrail() {
+      const length = this.trailLength;
+      if (this.trailPoints?.length !== length * 2) {
+        this.trailPoints = new Float32Array(length * 2);
+        this.trailHead = this.trailCount = 0;
+      }
+      this.trailHead = (this.trailHead + length - 1) % length;
+      this.trailPoints[this.trailHead * 2] = this.x;
+      this.trailPoints[this.trailHead * 2 + 1] = this.y;
+      if (this.trailCount < length) this.trailCount++;
+    }
 
-      ctx.save();
+    // The three parts of a particle. `opacity` scales the particle's own.
+    drawTrail(ctx, opacity) {
+      if (!this.trail || this.trailCount < 2) return;
+      const { ramp, progress, trailPoints: points } = this;
       ctx.globalCompositeOperation = this.blendMode;
-
-      if (this.trail && this.trailPositions.length > 1) {
-        ctx.beginPath();
-        ctx.moveTo(this.x, this.y);
-        for (let i = 0; i < this.trailPositions.length; i++) {
-          ctx.lineTo(this.trailPositions[i].x, this.trailPositions[i].y);
-        }
-        ctx.strokeStyle = Color.toRgba(color, color.a * 0.3);
-        ctx.lineWidth = size * 0.5;
-        ctx.stroke();
+      ctx.globalAlpha = ramp.alphaAt(progress) * opacity * 0.3;
+      ctx.strokeStyle = ramp.solid[ramp.stepAt(progress)];
+      ctx.lineWidth = this.currentSize * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(this.x, this.y);
+      for (let i = 0; i < this.trailCount; i++) {
+        const at = ((this.trailHead + i) % this.trailLength) * 2;
+        ctx.lineTo(points[at], points[at + 1]);
       }
+      ctx.stroke();
+    }
 
-      if (this.glowSize > 0) {
-        ctx.shadowBlur = this.glowSize;
-        ctx.shadowColor = this.glowColor ? Color.toRgba(this.glowColor) : Color.toRgba(color);
-      }
+    // Stands in for canvas `shadowBlur`, which is far slower. Blurring a disc gives very nearly
+    // a Gaussian, wider and fainter than the disc by an amount that can be worked out.
+    drawGlow(ctx, opacity) {
+      if (this.glowSize <= 0) return;
+      const { progress, currentSize: size } = this, ramp = this.glowRamp ?? this.ramp;
+      const r2 = size * size / 4, variance = this.glowSize * this.glowSize / 4 + r2 / 4;
+      const strength = Math.min(1, Shapes[this.shape].area * r2 / (2 * variance));
+      const reach = 3 * Math.sqrt(variance);
+      ctx.globalCompositeOperation = this.blendMode;
+      ctx.globalAlpha = this.ramp.alphaAt(progress) * ramp.alphaAt(progress) * strength * opacity;
+      ramp.drawSoft(ctx, progress, this.x, this.y, reach);
+    }
 
-      ctx.translate(this.x, this.y);
-      ctx.rotate(this.rotation);
-      ctx.fillStyle = Color.toRgba(color);
-      ctx.strokeStyle = Color.toRgba(color);
+    // `scale` is canvas pixels per CSS pixel. The canvas is expected, and left, scaled by it.
+    drawBody(ctx, opacity, scale) {
+      const { x, y, ramp, progress, currentSize: size } = this;
+      if (size <= 0) return;
+      const shape = Shapes[this.shape], custom = this.image || this.customDraw;
+      ctx.globalCompositeOperation = this.blendMode;
+      ctx.globalAlpha = ramp.alphaAt(progress) * opacity;
+      if (shape === Shapes.soft && !custom) { ramp.drawSoft(ctx, progress, x, y, size); return; }
+      ctx.fillStyle = ctx.strokeStyle = ramp.solid[ramp.stepAt(progress)];
+      if (shape.round && !custom) { shape.draw(ctx, x, y, size); return; }
 
+      const unit = custom ? scale : scale * size;
+      const cos = Math.cos(this.rotation) * unit, sin = Math.sin(this.rotation) * unit;
+      ctx.setTransform(cos, sin, -sin, cos, x * scale, y * scale);
       if (this.image) {
         ctx.drawImage(this.image, -size / 2, -size / 2, size, size);
       } else if (this.customDraw) {
-        this.customDraw(ctx, this, size, color);
+        ctx.save();
+        this.customDraw(ctx, this, size, this.currentColor);
+        ctx.restore();
       } else {
-        this._drawShape(ctx, size);
+        shape.draw(ctx);
       }
-      ctx.restore();
-    }
-
-    _drawShape(ctx, size) {
-      const r = size / 2;
-      ctx.beginPath();
-      switch (this.shape) {
-        case 'circle':
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
-          break;
-        case 'square':
-          ctx.fillRect(-r, -r, size, size);
-          break;
-        case 'triangle': {
-          const h = size * 0.866;
-          ctx.moveTo(0, -h * 0.667);
-          ctx.lineTo(r, h * 0.333);
-          ctx.lineTo(-r, h * 0.333);
-          ctx.closePath();
-          ctx.fill();
-          break;
-        }
-        case 'star': {
-          const spikes = 5, outerR = r, innerR = r * 0.45;
-          let rot = -Math.PI / 2;
-          const step = Math.PI / spikes;
-          ctx.moveTo(Math.cos(rot) * outerR, Math.sin(rot) * outerR);
-          for (let i = 0; i < spikes; i++) {
-            rot += step;
-            ctx.lineTo(Math.cos(rot) * innerR, Math.sin(rot) * innerR);
-            rot += step;
-            ctx.lineTo(Math.cos(rot) * outerR, Math.sin(rot) * outerR);
-          }
-          ctx.closePath();
-          ctx.fill();
-          break;
-        }
-        case 'ring':
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.lineWidth = size * 0.15;
-          ctx.stroke();
-          break;
-        case 'spark': {
-          ctx.moveTo(-r, 0); ctx.lineTo(r, 0);
-          ctx.moveTo(0, -r); ctx.lineTo(0, r);
-          ctx.moveTo(-r * 0.7, -r * 0.7); ctx.lineTo(r * 0.7, r * 0.7);
-          ctx.moveTo(r * 0.7, -r * 0.7); ctx.lineTo(-r * 0.7, r * 0.7);
-          ctx.lineWidth = size * 0.1;
-          ctx.stroke();
-          break;
-        }
-        default:
-          ctx.arc(0, 0, r, 0, Math.PI * 2);
-          ctx.fill();
-      }
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
     }
   }
 
   class Force {
     apply(particle, system) {}
-    clone() { return Object.assign(Object.create(Object.getPrototypeOf(this)), this); }
   }
 
   class GravityForce extends Force {
@@ -291,52 +358,40 @@
     }
   }
 
-  class AttractorForce extends Force {
-    constructor(x, y, strength = 100, radius = 200, falloff = 'linear') {
-      super(); this.x = x; this.y = y; this.strength = strength; this.radius = radius; this.falloff = falloff;
-    }
-    apply(p) {
-      const dx = this.x - p.x, dy = this.y - p.y;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d === 0 || d > this.radius) return;
-      let factor = this.strength / p.mass;
-      if (this.falloff === 'linear') factor *= (1 - d / this.radius);
-      else if (this.falloff === 'quadratic') factor *= Math.pow(1 - d / this.radius, 2);
-      p.ax += (dx / d) * factor;
-      p.ay += (dy / d) * factor;
-    }
-  }
-
-  class RepellerForce extends AttractorForce {
-    apply(p) {
-      const dx = this.x - p.x, dy = this.y - p.y;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d === 0 || d > this.radius) return;
-      let factor = this.strength / p.mass;
-      if (this.falloff === 'linear') factor *= (1 - d / this.radius);
-      else if (this.falloff === 'quadratic') factor *= Math.pow(1 - d / this.radius, 2);
-      p.ax -= (dx / d) * factor;
-      p.ay -= (dy / d) * factor;
-    }
-  }
-
-  class VortexForce extends Force {
-    constructor(x, y, strength = 50, radius = 200) {
-      super(); this.x = x; this.y = y; this.strength = strength; this.radius = radius;
-    }
-    apply(p) {
-      const dx = this.x - p.x, dy = this.y - p.y;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      if (d === 0 || d > this.radius) return;
-      const factor = this.strength * (1 - d / this.radius) / p.mass;
-      p.ax += (-dy / d) * factor;
-      p.ay += (dx / d) * factor;
-    }
-  }
-
   class BuoyancyForce extends Force {
     constructor(density = 0.5, gy = 9.8) { super(); this.density = density; this.gy = gy; }
     apply(p) { p.ay -= this.gy * this.density; }
+  }
+
+  // Forces with a centre, which fade out towards their radius.
+  class PointForce extends Force {
+    constructor(x, y, strength, radius, falloff = 'linear') {
+      super(); this.x = x; this.y = y; this.strength = strength; this.radius = radius; this.falloff = falloff;
+    }
+    apply(p) {
+      const dx = this.x - p.x, dy = this.y - p.y, d2 = dx * dx + dy * dy;
+      if (d2 === 0 || d2 > this.radius * this.radius) return;
+      const d = Math.sqrt(d2), near = 1 - d / this.radius;
+      const fade = this.falloff === 'linear' ? near : this.falloff === 'quadratic' ? near * near : 1;
+      const pull = this.strength * fade / p.mass;
+      this.push(p, (dx / d) * pull, (dy / d) * pull);
+    }
+    push(p, towardX, towardY) {}
+  }
+
+  class AttractorForce extends PointForce {
+    constructor(x, y, strength = 100, radius = 200, falloff) { super(x, y, strength, radius, falloff); }
+    push(p, x, y) { p.ax += x; p.ay += y; }
+  }
+
+  class RepellerForce extends PointForce {
+    constructor(x, y, strength = 100, radius = 200, falloff) { super(x, y, strength, radius, falloff); }
+    push(p, x, y) { p.ax -= x; p.ay -= y; }
+  }
+
+  class VortexForce extends PointForce {
+    constructor(x, y, strength = 50, radius = 200, falloff) { super(x, y, strength, radius, falloff); }
+    push(p, x, y) { p.ax -= y; p.ay += x; }
   }
 
   class Emitter {
@@ -347,63 +402,66 @@
       this.rate = config.rate ?? 30;
       this.burst = config.burst ?? 0;
       this.duration = config.duration ?? Infinity;
-      this.elapsed = 0;
-      this._accumulator = 0;
-      this._bursted = false;
+      this.spread = config.spread ?? 0;
       this.template = config.template ?? {};
       this.randomizers = config.randomizers ?? {};
-      this.spread = config.spread ?? 0;
+      // These act only on this emitter's own particles.
+      this.forces = config.forces ?? [];
+      this.behaviors = config.behaviors ?? [];
+      this.elapsed = 0;
+      this._owed = 0;
     }
 
-    _spawnPosition() {
-      const angle = Math.random() * Math.PI * 2;
-      const r = Math.random() * this.spread;
-      return { x: this.x + Math.cos(angle) * r, y: this.y + Math.sin(angle) * r };
-    }
-
-    _buildParticleConfig() {
-      const cfg = Object.assign({}, this.template);
-      const pos = this._spawnPosition();
-      cfg.x = pos.x;
-      cfg.y = pos.y;
-      for (const [key, fn] of Object.entries(this.randomizers)) {
-        cfg[key] = fn(cfg[key]);
+    // Moves the emitter, along with any of its forces that have a centre.
+    moveTo(x, y) {
+      for (const force of this.forces) {
+        if (force instanceof PointForce) { force.x += x - this.x; force.y += y - this.y; }
       }
-      if (cfg.colorStops && Array.isArray(cfg.colorStops)) {
-        cfg.colorStops = cfg.colorStops.map(c => (typeof c === 'string') ? Color.parse(c) : c);
-      }
-      return cfg;
+      this.x = x;
+      this.y = y;
     }
 
-    update(dt, pool) {
+    _spawnPosition() { return randomInDisc(this.x, this.y, this.spread); }
+
+    _spawn() {
+      const config = Object.assign({}, this.template, this._spawnPosition());
+      for (const key in this.randomizers) config[key] = this.randomizers[key](config[key]);
+      config.forces = this.forces;
+      config.behaviors = this.behaviors;
+      return new Particle(config);
+    }
+
+    update(dt, particles, max = Infinity) {
       if (!this.active) return;
       this.elapsed += dt;
       if (this.elapsed > this.duration) { this.active = false; return; }
 
-      if (!this._bursted && this.burst > 0) {
-        for (let i = 0; i < this.burst; i++) pool.push(new Particle(this._buildParticleConfig()));
-        this._bursted = true;
+      const onlyBurst = this.burst > 0 && this.rate <= 0;
+      this._owed += this.burst + dt * this.rate;
+      this.burst = 0;
+      for (; this._owed >= 1; this._owed--) {
+        if (particles.length >= max) { this._owed = 0; break; }
+        particles.push(this._spawn());
       }
-
-      if (this.rate > 0) {
-        this._accumulator += dt * this.rate;
-        while (this._accumulator >= 1) {
-          pool.push(new Particle(this._buildParticleConfig()));
-          this._accumulator--;
-        }
-      }
+      if (onlyBurst) this.active = false;
     }
+  }
 
-    get isExpired() {
-      return !this.active || (this.elapsed > this.duration);
-    }
+  function randomInDisc(x, y, radius) {
+    const angle = Math.random() * TAU, r = Math.random() * radius;
+    return { x: x + Math.cos(angle) * r, y: y + Math.sin(angle) * r };
   }
 
   class LineEmitter extends Emitter {
     constructor(config = {}) {
       super(config);
-      this.x2 = config.x2 ?? config.x ?? 0;
-      this.y2 = config.y2 ?? config.y ?? 0;
+      this.x2 = config.x2 ?? this.x;
+      this.y2 = config.y2 ?? this.y;
+    }
+    moveTo(x, y) {
+      this.x2 += x - this.x;
+      this.y2 += y - this.y;
+      super.moveTo(x, y);
     }
     _spawnPosition() {
       const t = Math.random();
@@ -432,26 +490,27 @@
       this.onEdge = config.onEdge ?? false;
     }
     _spawnPosition() {
-      const angle = Math.random() * Math.PI * 2;
-      const r = this.onEdge ? this.radius : Math.random() * this.radius;
-      return { x: this.x + Math.cos(angle) * r, y: this.y + Math.sin(angle) * r };
+      if (!this.onEdge) return randomInDisc(this.x, this.y, this.radius);
+      const angle = Math.random() * TAU;
+      return { x: this.x + Math.cos(angle) * this.radius, y: this.y + Math.sin(angle) * this.radius };
     }
   }
 
+  const EMITTERS = { point: Emitter, line: LineEmitter, rect: RectEmitter, circle: CircleEmitter };
+
   const Behaviors = {
     bounceEdges: (padding = 0) => (p, system) => {
-      const { width, height } = system;
-      if (p.x - p.currentSize / 2 < padding) { p.x = padding + p.currentSize / 2; p.vx = Math.abs(p.vx) * p.bounce; }
-      if (p.x + p.currentSize / 2 > width - padding) { p.x = width - padding - p.currentSize / 2; p.vx = -Math.abs(p.vx) * p.bounce; }
-      if (p.y - p.currentSize / 2 < padding) { p.y = padding + p.currentSize / 2; p.vy = Math.abs(p.vy) * p.bounce; }
-      if (p.y + p.currentSize / 2 > height - padding) { p.y = height - padding - p.currentSize / 2; p.vy = -Math.abs(p.vy) * p.bounce; }
+      const inset = padding + p.currentSize / 2;
+      if (p.x < inset) { p.x = inset; p.vx = Math.abs(p.vx) * p.bounce; }
+      else if (p.x > system.width - inset) { p.x = system.width - inset; p.vx = -Math.abs(p.vx) * p.bounce; }
+      if (p.y < inset) { p.y = inset; p.vy = Math.abs(p.vy) * p.bounce; }
+      else if (p.y > system.height - inset) { p.y = system.height - inset; p.vy = -Math.abs(p.vy) * p.bounce; }
     },
     wrapEdges: (padding = 0) => (p, system) => {
-      const { width, height } = system;
-      if (p.x < -padding) p.x = width + padding;
-      if (p.x > width + padding) p.x = -padding;
-      if (p.y < -padding) p.y = height + padding;
-      if (p.y > height + padding) p.y = -padding;
+      if (p.x < -padding) p.x = system.width + padding;
+      else if (p.x > system.width + padding) p.x = -padding;
+      if (p.y < -padding) p.y = system.height + padding;
+      else if (p.y > system.height + padding) p.y = -padding;
     },
     killEdges: (padding = 50) => (p, system) => {
       if (p.x < -padding || p.x > system.width + padding ||
@@ -459,305 +518,151 @@
     },
   };
 
-  const Presets = {
-    fire: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: options.radius ?? 20,
-          rate: options.rate ?? 80,
-          template: {
-            life: options.life ?? 1.2,
-            startSize: options.size ?? 18,
-            endSize: 0,
-            vx: 0, vy: 0,
-            drag: 0.97,
-            shape: 'circle',
-            blendMode: 'lighter',
-            glowSize: 15,
-            turbulence: options.turbulence ?? 0.4,
-            turbulenceScale: 0.008,
-            colorStops: [
-              { r: 255, g: 60,  b: 0,   a: 0   },
-              { r: 255, g: 140, b: 20,  a: 0.9 },
-              { r: 255, g: 230, b: 80,  a: 0.7 },
-              { r: 200, g: 200, b: 200, a: 0.0 },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-0.8, 0.8),
-            vy: () => MathUtils.rand(-3, -1.5),
-            life: v => v * MathUtils.rand(0.7, 1.3),
-            startSize: v => v * MathUtils.rand(0.5, 1.5),
-            rotation: () => MathUtils.rand(0, Math.PI * 2),
-          },
-        }
-      },
-      forces: [new GravityForce(0, -3), new WindForce(options.wind ?? 0.1, 0)],
-    }),
+  const { rand, randItem } = MathUtils;
+  const vary = (min, max) => (v) => v * rand(min, max);
+  const between = (min, max) => () => rand(min, max);
+  const anyAngle = between(0, TAU);
+  const rgb = (r, g, b, ...alphas) => alphas.map(a => ({ r, g, b, a }));
 
-    smoke: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: options.radius ?? 15,
-          rate: options.rate ?? 10,
-          template: {
-            life: options.life ?? 4,
-            startSize: options.size ?? 30,
-            endSize: 80,
-            drag: 0.992,
-            shape: 'circle',
-            blendMode: 'source-over',
-            turbulence: 0.2,
-            turbulenceScale: 0.004,
-            colorStops: [
-              { r: 80,  g: 80,  b: 80,  a: 0   },
-              { r: 100, g: 100, b: 100, a: 0.4 },
-              { r: 150, g: 150, b: 150, a: 0.2 },
-              { r: 180, g: 180, b: 180, a: 0   },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-0.3, 0.3),
-            vy: () => MathUtils.rand(-1.5, -0.5),
-            life: v => v * MathUtils.rand(0.8, 1.2),
-            rotation: () => MathUtils.rand(0, Math.PI * 2),
-            rotationSpeed: () => MathUtils.rand(-0.2, 0.2),
-          },
-        }
-      },
-      forces: [new GravityForce(0, -0.5)],
-    }),
+  // Shared arrays, not a new one per particle, so each set of colours is prepared once.
+  const CONFETTI = [[255, 80, 80], [255, 200, 50], [80, 200, 120], [100, 150, 255], [220, 100, 255]]
+    .map(([r, g, b]) => rgb(r, g, b, 1, 0));
+  const GALAXY = Array.from({ length: 12 }, (_, i) => {
+    const { r, g, b } = Color.hsl2rgb(200 + i * 10, 80, 70);
+    return [...rgb(r, g, b, 0, 0.9), ...rgb(255, 255, 255, 0.2), ...rgb(r, g, b, 0)];
+  });
 
-    sparkle: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: options.radius ?? 60,
-          rate: options.rate ?? 40,
-          template: {
-            life: options.life ?? 1.5,
-            startSize: options.size ?? 6,
-            endSize: 0,
-            drag: 0.985,
-            shape: 'star',
-            blendMode: 'lighter',
-            glowSize: 8,
-            trail: true,
-            trailLength: 5,
-            colorStops: [
-              { r: 255, g: 220, b: 100, a: 0 },
-              { r: 255, g: 255, b: 200, a: 1 },
-              { r: 200, g: 160, b: 255, a: 0 },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-2, 2),
-            vy: () => MathUtils.rand(-2, 2),
-            life: v => v * MathUtils.rand(0.5, 1.5),
-            startSize: v => v * MathUtils.rand(0.4, 1.8),
-            rotationSpeed: () => MathUtils.rand(-5, 5),
-            rotation: () => Math.random() * Math.PI * 2,
-          },
-        }
-      },
-      forces: [new GravityForce(0, 0.3)],
-    }),
-
-    snow: (x, y, options = {}) => ({
-      emitter: {
-        type: 'line',
-        config: {
-          x: 0, y: -10,
-          x2: options.width ?? 800, y2: -10,
-          rate: options.rate ?? 30,
-          template: {
-            life: options.life ?? 8,
-            startSize: options.size ?? 5,
-            endSize: options.size ?? 5,
-            drag: 0.998,
-            shape: 'circle',
-            blendMode: 'source-over',
-            turbulence: 0.15,
-            turbulenceScale: 0.003,
-            colorStops: [
-              { r: 220, g: 235, b: 255, a: 0   },
-              { r: 255, g: 255, b: 255, a: 0.9 },
-              { r: 200, g: 220, b: 255, a: 0   },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-0.3, 0.3),
-            vy: () => MathUtils.rand(0.5, 1.5),
-            life: v => v * MathUtils.rand(0.8, 1.2),
-            startSize: v => v * MathUtils.rand(0.4, 1.8),
-            endSize: v => v * MathUtils.rand(0.4, 1.8),
-          },
-        }
-      },
-      forces: [new GravityForce(0, 0.5), new WindForce(options.wind ?? 0.15, 0)],
-    }),
-
-    confetti: (x, y, options = {}) => ({
-      emitter: {
-        type: 'point',
-        config: {
-          x, y,
-          burst: options.count ?? 120,
-          rate: 0,
-          template: {
-            life: options.life ?? 3,
-            startSize: options.size ?? 10,
-            endSize: 8,
-            drag: 0.985,
-            bounce: 0.4,
-            shape: 'square',
-            blendMode: 'source-over',
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-8, 8),
-            vy: () => MathUtils.rand(-15, -5),
-            life: v => v * MathUtils.rand(0.7, 1.3),
-            startSize: v => v * MathUtils.rand(0.5, 1.5),
-            rotationSpeed: () => MathUtils.rand(-8, 8),
-            rotation: () => Math.random() * Math.PI * 2,
-            colorStops: () => MathUtils.randItem([
-              [{ r: 255, g: 80,  b: 80,  a: 1 }, { r: 255, g: 80,  b: 80,  a: 0 }],
-              [{ r: 255, g: 200, b: 50,  a: 1 }, { r: 255, g: 200, b: 50,  a: 0 }],
-              [{ r: 80,  g: 200, b: 120, a: 1 }, { r: 80,  g: 200, b: 120, a: 0 }],
-              [{ r: 100, g: 150, b: 255, a: 1 }, { r: 100, g: 150, b: 255, a: 0 }],
-              [{ r: 220, g: 100, b: 255, a: 1 }, { r: 220, g: 100, b: 255, a: 0 }],
-            ]),
-          },
-        }
-      },
-      forces: [new GravityForce(0, 8), new WindForce(options.wind ?? 0.1, 0)],
-      behaviors: [Behaviors.bounceEdges(0)],
-    }),
-
-    galaxy: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: options.radius ?? 200,
-          onEdge: true,
-          rate: options.rate ?? 50,
-          template: {
-            life: options.life ?? 5,
-            startSize: options.size ?? 3,
-            endSize: 0,
-            drag: 0.999,
-            shape: 'circle',
-            blendMode: 'lighter',
-            glowSize: 6,
-            trail: true,
-            trailLength: 8,
-            colorStops: [
-              { r: 100, g: 120, b: 255, a: 0   },
-              { r: 180, g: 160, b: 255, a: 0.9 },
-              { r: 255, g: 220, b: 255, a: 0.4 },
-              { r: 255, g: 255, b: 255, a: 0   },
-            ],
-          },
-          randomizers: {
-            life: v => v * MathUtils.rand(0.5, 1.5),
-            startSize: v => v * MathUtils.rand(0.5, 2),
-            colorStops: () => {
-              const hue = MathUtils.rand(200, 320);
-              const c = Color.hsl2rgb(hue, 80, 70);
-              return [
-                { r: c.r, g: c.g, b: c.b, a: 0   },
-                { r: c.r, g: c.g, b: c.b, a: 0.9 },
-                { r: 255, g: 255, b: 255, a: 0.2 },
-                { r: c.r, g: c.g, b: c.b, a: 0   },
-              ];
+  // Every preset takes the same options, and lists its own values for them in `defaults`.
+  function preset(defaults, build) {
+    const create = (x, y, options = {}) => {
+      const o = { ...defaults, ...options };
+      const def = build(x, y, o);
+      return {
+        emitter: {
+          type: def.type ?? 'circle',
+          config: {
+            x, y, rate: o.rate, burst: o.count, radius: o.radius,
+            ...def.config,
+            template: {
+              life: o.life, startSize: o.size, endSize: 0,
+              turbulence: o.turbulence, glowSize: o.glow, trail: o.trail,
+              blendMode: o.additive ? 'lighter' : 'source-over',
+              ...def.template,
             },
+            randomizers: def.randomizers,
           },
-        }
-      },
-      forces: [],
-      behaviors: [],
-      onInit: (system) => {
-        system.addForce(new VortexForce(x, y, options.spin ?? 30, options.radius ?? 200));
-        system.addForce(new AttractorForce(x, y, options.attraction ?? 5, options.radius ?? 220, 'quadratic'));
-      },
-    }),
+        },
+        forces: [new GravityForce(0, o.gravity), new WindForce(o.wind), ...(def.forces ?? [])],
+        behaviors: def.behaviors ?? [],
+      };
+    };
+    create.defaults = defaults;
+    return create;
+  }
 
-    explosion: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: 5,
-          burst: options.count ?? 80,
-          rate: 0,
-          template: {
-            life: options.life ?? 1.2,
-            startSize: options.size ?? 8,
-            endSize: 0,
-            drag: 0.97,
-            shape: 'circle',
-            blendMode: 'lighter',
-            glowSize: 12,
-            trail: true,
-            trailLength: 6,
-            colorStops: [
-              { r: 255, g: 240, b: 80,  a: 1   },
-              { r: 255, g: 100, b: 20,  a: 0.8 },
-              { r: 150, g: 50,  b: 10,  a: 0   },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-12, 12),
-            vy: () => MathUtils.rand(-12, 12),
-            life: v => v * MathUtils.rand(0.5, 1.5),
-            startSize: v => v * MathUtils.rand(0.3, 2),
-            shape: () => MathUtils.randItem(['circle', 'star', 'spark']),
-            rotationSpeed: () => MathUtils.rand(-10, 10),
-          },
-        }
-      },
-      forces: [new GravityForce(0, 2)],
-    }),
+  const BASE = { rate: 0, count: 0, gravity: 0, wind: 0, turbulence: 0, glow: 0, trail: false, additive: false };
 
-    bubbles: (x, y, options = {}) => ({
-      emitter: {
-        type: 'circle',
-        config: {
-          x, y,
-          radius: options.radius ?? 40,
-          rate: options.rate ?? 15,
-          template: {
-            life: options.life ?? 4,
-            startSize: options.size ?? 20,
-            endSize: options.size ?? 20,
-            drag: 0.992,
-            shape: 'ring',
-            blendMode: 'source-over',
-            turbulence: 0.1,
-            colorStops: [
-              { r: 120, g: 200, b: 255, a: 0   },
-              { r: 180, g: 230, b: 255, a: 0.6 },
-              { r: 255, g: 255, b: 255, a: 0   },
-            ],
-          },
-          randomizers: {
-            vx: () => MathUtils.rand(-0.3, 0.3),
-            vy: () => MathUtils.rand(-1.5, -0.5),
-            life: v => v * MathUtils.rand(0.7, 1.3),
-            startSize: v => v * MathUtils.rand(0.5, 2),
-            endSize: v => v * MathUtils.rand(0.5, 2),
-          },
-        }
+  const Presets = {
+    fire: preset({ ...BASE, rate: 120, life: 1.4, size: 34, radius: 26, gravity: -4, wind: 0.1, turbulence: 6, additive: true }, () => ({
+      template: {
+        drag: 0.97,
+        shape: 'soft',
+        turbulenceScale: 0.008,
+        colorStops: [...rgb(255, 200, 90, 0), ...rgb(255, 150, 40, 0.28), ...rgb(255, 80, 15, 0.26), ...rgb(130, 25, 10, 0)],
       },
-      forces: [new BuoyancyForce(0.8, 5)],
-    }),
+      randomizers: { vx: between(-0.6, 0.6), vy: between(-3, -1.5), life: vary(0.6, 1.4), startSize: vary(0.5, 1.5) },
+    })),
+
+    sparkle: preset({ ...BASE, rate: 70, life: 1.5, size: 9, radius: 60, gravity: 0.3, glow: 8, trail: true, additive: true }, () => ({
+      template: {
+        drag: 0.985,
+        shape: 'star',
+        trailLength: 5,
+        colorStops: [...rgb(255, 220, 100, 0), ...rgb(255, 255, 200, 1), ...rgb(200, 160, 255, 0)],
+      },
+      randomizers: {
+        vx: between(-2, 2), vy: between(-2, 2), life: vary(0.5, 1.5), startSize: vary(0.4, 1.8),
+        rotation: anyAngle, rotationSpeed: between(-5, 5),
+      },
+    })),
+
+    smoke: preset({ ...BASE, rate: 24, life: 5, size: 24, radius: 12, gravity: -0.6, wind: 0.3, turbulence: 2 }, (x, y, o) => ({
+      template: {
+        endSize: o.size * 4,
+        drag: 0.99,
+        shape: 'soft',
+        turbulenceScale: 0.004,
+        colorStops: [...rgb(90, 96, 108, 0), ...rgb(120, 126, 138, 0.3), ...rgb(150, 156, 168, 0.14), ...rgb(170, 176, 188, 0)],
+      },
+      randomizers: { vx: between(-0.3, 0.3), vy: between(-1.5, -0.5), life: vary(0.8, 1.2) },
+    })),
+
+    // Falls from a line above the canvas, `width` pixels long.
+    snow: preset({ ...BASE, rate: 50, life: 10, size: 5, width: 800, gravity: 0.3, wind: 0.1, turbulence: 1 }, (x, y, o) => ({
+      type: 'line',
+      config: { x: 0, y: -10, x2: o.width, y2: -10 },
+      template: {
+        endSize: o.size,
+        drag: 0.998,
+        turbulenceScale: 0.003,
+        colorStops: [...rgb(220, 235, 255, 0.8), ...rgb(255, 255, 255, 0.9), ...rgb(200, 220, 255, 0)],
+      },
+      randomizers: {
+        vx: between(-0.3, 0.3), vy: between(0.5, 1.5), life: vary(0.8, 1.2),
+        startSize: vary(0.4, 1.8), endSize: vary(0.4, 1.8),
+      },
+    })),
+
+    // The forces reach well past `radius`. They are zero at their own edge, where nothing would move.
+    galaxy: preset({ ...BASE, rate: 90, life: 6, size: 4, radius: 200, spin: 9, attraction: 3, glow: 8, trail: true, additive: true }, (x, y, o) => ({
+      template: { drag: 0.97, trailLength: 12 },
+      randomizers: { life: vary(0.5, 1.5), startSize: vary(0.5, 2), colorStops: () => randItem(GALAXY) },
+      forces: [
+        new VortexForce(x, y, o.spin, o.radius * 1.5),
+        new AttractorForce(x, y, o.attraction, o.radius * 1.5, 'none'),
+      ],
+    })),
+
+    confetti: preset({ ...BASE, count: 120, life: 3, size: 10, gravity: 8, wind: 0.1 }, () => ({
+      type: 'point',
+      template: { endSize: 8, drag: 0.985, bounce: 0.4, shape: 'square' },
+      randomizers: {
+        vx: between(-8, 8), vy: between(-15, -5), life: vary(0.7, 1.3), startSize: vary(0.5, 1.5),
+        rotation: anyAngle, rotationSpeed: between(-8, 8), colorStops: () => randItem(CONFETTI),
+      },
+      behaviors: [Behaviors.bounceEdges(0)],
+    })),
+
+    explosion: preset({ ...BASE, count: 80, life: 1.2, size: 8, radius: 5, gravity: 2, glow: 12, trail: true, additive: true }, () => ({
+      template: {
+        drag: 0.97,
+        trailLength: 6,
+        colorStops: [...rgb(255, 240, 80, 1), ...rgb(255, 100, 20, 0.8), ...rgb(150, 50, 10, 0)],
+      },
+      randomizers: {
+        vx: between(-12, 12), vy: between(-12, 12), life: vary(0.5, 1.5), startSize: vary(0.3, 2),
+        shape: () => randItem(['circle', 'star', 'spark']), rotationSpeed: between(-10, 10),
+      },
+    })),
+
+    bubbles: preset({ ...BASE, rate: 15, life: 4, size: 20, radius: 40, gravity: -4, turbulence: 0.1 }, (x, y, o) => ({
+      template: {
+        endSize: o.size,
+        drag: 0.992,
+        shape: 'ring',
+        colorStops: [...rgb(120, 200, 255, 0), ...rgb(180, 230, 255, 0.6), ...rgb(255, 255, 255, 0)],
+      },
+      randomizers: {
+        vx: between(-0.3, 0.3), vy: between(-1.5, -0.5), life: vary(0.7, 1.3),
+        startSize: vary(0.5, 2), endSize: vary(0.5, 2),
+      },
+    })),
   };
+
+  // A step longer than this (a slow frame, or coming back to the tab) slows time down instead of jumping.
+  const MAX_STEP = 0.05;
+  // Fading more often than this, in seconds, would round away to nothing in 8-bit colour.
+  const MIN_FADE_TIME = 0.012;
 
   class ParticleSystem {
     constructor(canvas, options = {}) {
@@ -766,194 +671,199 @@
       this.ctx = this.canvas.getContext('2d');
       this.width = this.canvas.width;
       this.height = this.canvas.height;
+      this.pixelRatio = 1;
+      this.maxPixelRatio = options.maxPixelRatio ?? 2;
       this.particles = [];
       this.emitters = [];
+      // These act on every particle.
       this.forces = [];
       this.behaviors = [];
       this.maxParticles = options.maxParticles ?? 10000;
       this.background = options.background ?? null;
       this.backgroundAlpha = options.backgroundAlpha ?? 1;
-      this.time = 0;
-      this.running = false;
-      this._raf = null;
-      this._lastTime = null;
-      this.stats = { fps: 0, particles: 0, emitters: 0 };
-      this._fpsSmooth = 60;
-      if (options.autoResize) this._setupResize();
-      this.pointer = { x: -9999, y: -9999, down: false };
-      if (options.trackPointer) this._setupPointer();
       this.onUpdate = options.onUpdate ?? null;
       this.onBeforeDraw = options.onBeforeDraw ?? null;
       this.onAfterDraw = options.onAfterDraw ?? null;
+      this.time = 0;
+      this.running = false;
+      this.stats = { fps: 0, particles: 0, emitters: 0 };
+      this._frameTime = 0;
+      this._raf = null;
+      this._lastTime = null;
+      this._sinceTrail = 0;
+      this._sinceFade = 0;
+      this._loop = this._loop.bind(this);
+      if (options.autoResize) this._setupResize();
     }
 
     start() {
       if (this.running) return this;
       this.running = true;
       this._lastTime = null;
-      this._raf = requestAnimationFrame(this._loop.bind(this));
+      this._raf = requestAnimationFrame(this._loop);
       return this;
     }
 
     stop() {
       this.running = false;
-      if (this._raf) cancelAnimationFrame(this._raf);
+      cancelAnimationFrame(this._raf);
       return this;
     }
 
-    clear() { this.particles = []; this.emitters = []; return this; }
-    clearParticles() { this.particles = []; return this; }
-    clearEmitters() { this.emitters = []; return this; }
+    // Runs the simulation forward without drawing it.
+    advance(seconds) {
+      for (let left = seconds; left > 1e-6; left -= FRAME) this._update(Math.min(left, FRAME));
+      return this;
+    }
+
+    clear() { return this.clearParticles().clearEmitters(); }
+    clearParticles() { this.particles = []; this.stats.particles = 0; return this; }
+    clearEmitters() { this.emitters = []; this.stats.emitters = 0; return this; }
     clearForces() { this.forces = []; return this; }
 
     destroy() {
       this.stop();
-      this._removePointer?.();
       this._removeResize?.();
-      this.particles = []; this.emitters = []; this.forces = [];
+      this.clear().clearForces();
     }
 
     addEmitter(emitter) { this.emitters.push(emitter); return emitter; }
     removeEmitter(emitter) { this.emitters = this.emitters.filter(e => e !== emitter); return this; }
-
-    createEmitter(type = 'point', config = {}) {
-      const cls = { point: Emitter, line: LineEmitter, rect: RectEmitter, circle: CircleEmitter }[type] ?? Emitter;
-      return this.addEmitter(new cls(config));
-    }
+    createEmitter(type = 'point', config = {}) { return this.addEmitter(new (EMITTERS[type] ?? Emitter)(config)); }
 
     addForce(force) { this.forces.push(force); return force; }
     removeForce(force) { this.forces = this.forces.filter(f => f !== force); return this; }
     addBehavior(fn) { this.behaviors.push(fn); return this; }
 
     usePreset(name, x, y, options = {}) {
-      if (!Presets[name]) throw new Error(`ParticleJS: Unknown preset "${name}"`);
-      const def = Presets[name](x, y, options);
-      if (!def) return this;
-      if (def.emitter) this.createEmitter(def.emitter.type ?? 'point', def.emitter.config);
-      if (def.forces) def.forces.forEach(f => this.addForce(f));
-      if (def.behaviors) def.behaviors.forEach(b => this.addBehavior(b));
-      if (def.onInit) def.onInit(this);
+      if (!Object.hasOwn(Presets, name)) throw new Error(`ParticleJS: Unknown preset "${name}"`);
+      const { emitter, forces, behaviors } = Presets[name](x, y, options);
+      this.createEmitter(emitter.type, { ...emitter.config, forces, behaviors });
       return this;
     }
 
     burst(x, y, config = {}) {
-      const count = config.count ?? 30;
+      const { count = 30, spread = TAU, angle = 0, minSpeed = 1, maxSpeed = 8, minLife = 0.5, maxLife = 2, minSize = 3, maxSize = 10, ...look } = config;
+      const colorStops = look.colorStops ?? rgb(255, 255, 255, 1, 0);
       for (let i = 0; i < count && this.particles.length < this.maxParticles; i++) {
-        const spread = config.spread ?? Math.PI * 2;
-        const baseAngle = config.angle ?? 0;
-        const a = baseAngle - spread / 2 + Math.random() * spread;
-        const speed = MathUtils.rand(config.minSpeed ?? 1, config.maxSpeed ?? 8);
+        const a = angle + rand(-0.5, 0.5) * spread, speed = rand(minSpeed, maxSpeed);
         this.particles.push(new Particle({
-          x, y,
+          drag: 0.97, trailLength: 5, ...look, colorStops, x, y,
           vx: Math.cos(a) * speed,
           vy: Math.sin(a) * speed,
-          life: MathUtils.rand(config.minLife ?? 0.5, config.maxLife ?? 2),
-          startSize: MathUtils.rand(config.minSize ?? 3, config.maxSize ?? 10),
-          endSize: config.endSize ?? 0,
-          drag: config.drag ?? 0.97,
-          shape: config.shape ?? 'circle',
-          blendMode: config.blendMode ?? 'source-over',
-          glowSize: config.glowSize ?? 0,
-          colorStops: config.colorStops ?? [{ r: 255, g: 255, b: 255, a: 1 }, { r: 255, g: 255, b: 255, a: 0 }],
-          trail: config.trail ?? false,
-          trailLength: config.trailLength ?? 5,
+          life: rand(minLife, maxLife),
+          startSize: rand(minSize, maxSize),
         }));
       }
       return this;
     }
 
-    _loop(ts) {
+    _loop(now) {
       if (!this.running) return;
-      this._raf = requestAnimationFrame(this._loop.bind(this));
+      this._raf = requestAnimationFrame(this._loop);
+      const elapsed = this._lastTime === null ? 0 : (now - this._lastTime) / 1000;
+      this._lastTime = now;
+      if (elapsed <= 0) return;
 
-      if (this._lastTime === null) {
-        this._lastTime = ts;
-        return;
+      // A gap this long is a hidden tab, not a slow frame.
+      if (elapsed < 1) {
+        this._frameTime = this._frameTime ? MathUtils.lerp(this._frameTime, elapsed, 0.05) : elapsed;
+        this.stats.fps = Math.round(1 / this._frameTime);
       }
 
-      let dt = (ts - this._lastTime) / 1000;
-      this._lastTime = ts;
-      dt = Math.min(dt, 0.05);
-      if (dt <= 0) return;
-
-      this.time = ts;
-      const fps = 1 / dt;
-      this._fpsSmooth = this._fpsSmooth * 0.9 + fps * 0.1;
-      this.stats.fps = Math.round(this._fpsSmooth);
-
+      const dt = Math.min(elapsed, MAX_STEP);
       this._update(dt);
-      this._draw();
+      this.draw(dt);
       if (this.onUpdate) this.onUpdate(dt, this);
     }
 
     _update(dt) {
-      for (const em of this.emitters) {
-        if (this.particles.length < this.maxParticles) em.update(dt, this.particles);
-      }
-      this.emitters = this.emitters.filter(em => em.active);
+      this.time += dt * 1000;
+      for (const emitter of this.emitters) emitter.update(dt, this.particles, this.maxParticles);
+      if (this.emitters.some(e => !e.active)) this.emitters = this.emitters.filter(e => e.active);
 
-      for (const p of this.particles) {
-        p.update(dt, this.forces, this);
-        for (const b of this.behaviors) b(p, this);
+      // Trails keep one point per 60th of a second, so they are the same length on a faster screen.
+      this._sinceTrail += dt;
+      const recordTrails = this._sinceTrail > FRAME * 0.75;
+      if (recordTrails) this._sinceTrail = 0;
+
+      const { particles, forces, behaviors } = this;
+      let kept = 0;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        p.update(dt, forces, this);
+        for (let j = 0; j < behaviors.length; j++) behaviors[j](p, this);
+        for (let j = 0; j < p.behaviors.length; j++) p.behaviors[j](p, this);
+        if (!p.alive) continue;
+        if (recordTrails && p.trail) p.recordTrail();
+        particles[kept++] = p;
       }
-      this.particles = this.particles.filter(p => p.alive);
-      this.stats.particles = this.particles.length;
+      particles.length = kept;
+      this.stats.particles = kept;
       this.stats.emitters = this.emitters.length;
     }
 
-    _draw() {
-      const ctx = this.ctx;
-      const { width, height } = this.canvas;
+    // `dt` is how long the frame lasts, for fading.
+    draw(dt = FRAME) {
+      const { ctx, width, height, pixelRatio } = this;
+      ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      let opacity = 1;
       if (this.onBeforeDraw) {
         this.onBeforeDraw(ctx, this);
       } else if (this.background) {
-        ctx.globalAlpha = this.backgroundAlpha;
-        ctx.fillStyle = this.background;
-        ctx.fillRect(0, 0, width, height);
-        ctx.globalAlpha = 1;
+        // A see-through background leaves the last few frames showing. Both the fade and what is drawn
+        // over it are scaled by time, or a faster screen would show brighter, shorter streaks.
+        if (this.backgroundAlpha < 1) opacity = Math.min(1, dt / FRAME);
+        this._sinceFade += dt;
+        if (this.backgroundAlpha >= 1 || this._sinceFade >= MIN_FADE_TIME) {
+          ctx.globalAlpha = 1 - Math.pow(1 - this.backgroundAlpha, this._sinceFade / FRAME);
+          ctx.fillStyle = this.background;
+          ctx.fillRect(0, 0, width, height);
+          this._sinceFade = 0;
+        }
       } else {
         ctx.clearRect(0, 0, width, height);
       }
-      for (const p of this.particles) p.draw(ctx);
+      // One kind at a time: like after like is about a quarter faster than a mixture.
+      const { particles } = this;
+      for (let i = 0; i < particles.length; i++) particles[i].drawTrail(ctx, opacity);
+      for (let i = 0; i < particles.length; i++) particles[i].drawGlow(ctx, opacity);
+      for (let i = 0; i < particles.length; i++) particles[i].drawBody(ctx, opacity, pixelRatio);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
       if (this.onAfterDraw) this.onAfterDraw(ctx, this);
+      return this;
     }
 
-    resize(w, h) {
-      this.canvas.width = w;
-      this.canvas.height = h;
-      this.width = w;
-      this.height = h;
+    // Sizes are in CSS pixels. `pixelRatio` is how many canvas pixels to use for each.
+    resize(width, height, pixelRatio = this.pixelRatio) {
+      this.width = width;
+      this.height = height;
+      this.pixelRatio = pixelRatio;
+      this.canvas.width = Math.round(width * pixelRatio);
+      this.canvas.height = Math.round(height * pixelRatio);
+      if (this.particles.length) this.draw();
+      return this;
     }
 
+    // Keeps the canvas the size of its parent, and sharp on high-density screens.
     _setupResize() {
-      const fn = () => {
-        const parent = this.canvas.parentElement;
-        if (parent) this.resize(parent.clientWidth, parent.clientHeight);
+      const parent = this.canvas.parentElement;
+      const fit = () => {
+        const { clientWidth: w, clientHeight: h } = parent;
+        const ratio = Math.min(window.devicePixelRatio || 1, this.maxPixelRatio);
+        if (w === this.width && h === this.height && ratio === this.pixelRatio) return;
+        this.canvas.style.width = w + 'px';
+        this.canvas.style.height = h + 'px';
+        this.resize(w, h, ratio);
       };
-      window.addEventListener('resize', fn);
-      fn();
-      this._removeResize = () => window.removeEventListener('resize', fn);
-    }
-
-    _setupPointer() {
-      const rect = () => this.canvas.getBoundingClientRect();
-      const move = (e) => {
-        const r = rect(), src = e.touches ? e.touches[0] : e;
-        this.pointer.x = src.clientX - r.left;
-        this.pointer.y = src.clientY - r.top;
-      };
-      const down = () => { this.pointer.down = true; };
-      const up = () => { this.pointer.down = false; };
-      this.canvas.addEventListener('mousemove', move);
-      this.canvas.addEventListener('touchmove', move, { passive: true });
-      this.canvas.addEventListener('mousedown', down);
-      this.canvas.addEventListener('mouseup', up);
-      this._removePointer = () => {
-        this.canvas.removeEventListener('mousemove', move);
-        this.canvas.removeEventListener('touchmove', move);
-        this.canvas.removeEventListener('mousedown', down);
-        this.canvas.removeEventListener('mouseup', up);
-      };
+      const observer = new ResizeObserver(fit);
+      observer.observe(parent);
+      window.addEventListener('resize', fit);
+      fit();
+      this._removeResize = () => { observer.disconnect(); window.removeEventListener('resize', fit); };
     }
   }
 
