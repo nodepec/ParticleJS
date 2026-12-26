@@ -6,7 +6,7 @@ A canvas particle engine with eight presets, plus attract, repel and vortex mode
 
 ## Run it
 
-Open `index.html` in a browser. That is all.
+Open `index.html` in a browser. The demo page gets its styles and font from [l33t-ui](https://github.com/nodepec/l33t-ui), so it needs a connection to look right. The engine itself does not.
 
 To run the tests, with Node 20 or later:
 
@@ -75,7 +75,3 @@ system.createEmitter('circle', {   // or 'point', 'line', 'rect'
 Shapes are `circle`, `ring`, `square`, `triangle`, `star`, `spark` and `soft`. For anything else, give the template an `image`, or a `customDraw(ctx, particle, size, color)` function.
 
 Speeds are in pixels per frame at 60 frames a second, and stay the same on faster and slower screens.
-
-## Licence of the font
-
-The demo uses Martian Mono, under the SIL Open Font License in `fonts/OFL.txt`.
