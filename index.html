@@ -7,24 +7,27 @@
   <meta name="description" content="A canvas particle engine with eight presets, plus attract, repel and vortex modes to push them around.">
   <meta name="theme-color" content="#04060b">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Cpath fill='%231a5ff0' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23fff' d='M1 5h2v2H1zM4 3h1v1H4zM6 1h1v1H6z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://nodepec.github.io/l33t-ui/l33t.css">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="app">
 
 <header class="bar">
-  <h1>ParticleJS</h1>
-  <a href="https://github.com/nodepec/ParticleJS">source</a>
-  <a href="https://www.l33t.ing/">l33t.ing</a>
-  <button type="button" id="pause"><span id="pause-label">pause</span> <kbd>p</kbd></button>
+  <nav class="tabs" aria-label="Pages">
+    <h1 class="tab" aria-current="page">ParticleJS</h1>
+    <a class="tab" href="https://github.com/nodepec/ParticleJS">source</a>
+    <a class="tab" href="https://www.l33t.ing/">l33t.ing</a>
+  </nav>
+  <div class="bar-tools"><button type="button" id="pause"><span id="pause-label">pause</span> <kbd>p</kbd></button></div>
 </header>
 
-<main class="stage">
+<main class="workspace full">
   <canvas id="canvas" tabindex="0" role="application" aria-label="Particle stage" aria-describedby="hint keys"></canvas>
   <div class="cursor" id="cursor"></div>
   <div class="caption">
-    <p class="name" id="name">fire</p>
-    <p id="hint"></p>
-    <button type="button" class="play" id="play" hidden>Play</button>
+    <p class="display" id="name">fire</p>
+    <p class="tagline" id="hint"></p>
+    <button type="button" class="button" id="play" hidden>Play</button>
     <p class="sr-only" id="keys">Arrow keys move the cursor. Space presses.</p>
   </div>
 </main>
@@ -35,56 +38,56 @@
     <span><span id="particles">0</span> particles, <span id="fps">0</span> fps</span>
   </div>
 
-  <div class="settings">
+  <div class="panel-body settings">
     <fieldset>
       <legend>Preset <span class="keys"><kbd>1</kbd> to <kbd>8</kbd></span></legend>
       <div class="choices">
-        <label><input type="radio" name="preset" value="fire" checked><span>fire</span></label>
-        <label><input type="radio" name="preset" value="sparkle"><span>sparkle</span></label>
-        <label><input type="radio" name="preset" value="smoke"><span>smoke</span></label>
-        <label><input type="radio" name="preset" value="snow"><span>snow</span></label>
-        <label><input type="radio" name="preset" value="galaxy"><span>galaxy</span></label>
-        <label><input type="radio" name="preset" value="confetti"><span>confetti</span></label>
-        <label><input type="radio" name="preset" value="explosion"><span>explosion</span></label>
-        <label><input type="radio" name="preset" value="bubbles"><span>bubbles</span></label>
+        <label><input type="radio" name="preset" value="fire" checked>fire</label>
+        <label><input type="radio" name="preset" value="sparkle">sparkle</label>
+        <label><input type="radio" name="preset" value="smoke">smoke</label>
+        <label><input type="radio" name="preset" value="snow">snow</label>
+        <label><input type="radio" name="preset" value="galaxy">galaxy</label>
+        <label><input type="radio" name="preset" value="confetti">confetti</label>
+        <label><input type="radio" name="preset" value="explosion">explosion</label>
+        <label><input type="radio" name="preset" value="bubbles">bubbles</label>
       </div>
     </fieldset>
 
     <fieldset>
       <legend>Pointer</legend>
       <div class="choices">
-        <label><input type="radio" name="mode" value="place" checked><span>place</span></label>
-        <label><input type="radio" name="mode" value="attract"><span>attract</span></label>
-        <label><input type="radio" name="mode" value="repel"><span>repel</span></label>
-        <label><input type="radio" name="mode" value="vortex"><span>vortex</span></label>
+        <label><input type="radio" name="mode" value="place" checked>place</label>
+        <label><input type="radio" name="mode" value="attract">attract</label>
+        <label><input type="radio" name="mode" value="repel">repel</label>
+        <label><input type="radio" name="mode" value="vortex">vortex</label>
       </div>
     </fieldset>
 
-    <fieldset class="sliders">
+    <fieldset>
       <legend>Particles</legend>
-      <label><span id="amount-label">Rate</span><input type="range" name="amount" min="1" max="400"><output></output></label>
-      <label><span>Life</span><input type="range" name="life" min="0.2" max="12" step="0.1" data-unit="s"><output></output></label>
-      <label><span>Size</span><input type="range" name="size" min="1" max="80"><output></output></label>
-      <label><span>Gravity</span><input type="range" name="gravity" min="-20" max="20" step="0.1"><output></output></label>
-      <label><span>Wind</span><input type="range" name="wind" min="-10" max="10" step="0.05"><output></output></label>
-      <label><span>Turbulence</span><input type="range" name="turbulence" min="0" max="20" step="0.05"><output></output></label>
+      <label class="slider"><span id="amount-label">Rate</span> <input type="range" name="amount" min="1" max="400"><output></output></label>
+      <label class="slider">Life <input type="range" name="life" min="0.2" max="12" step="0.1" data-unit="s"><output></output></label>
+      <label class="slider">Size <input type="range" name="size" min="1" max="80"><output></output></label>
+      <label class="slider">Gravity <input type="range" name="gravity" min="-20" max="20" step="0.1"><output></output></label>
+      <label class="slider">Wind <input type="range" name="wind" min="-10" max="10" step="0.05"><output></output></label>
+      <label class="slider">Turbulence <input type="range" name="turbulence" min="0" max="20" step="0.05"><output></output></label>
     </fieldset>
 
     <fieldset>
       <legend>Drawing</legend>
       <div class="switches">
-        <label><input type="checkbox" name="trail">Trails</label>
-        <label><input type="checkbox" name="glow">Glow</label>
-        <label><input type="checkbox" name="additive">Additive blend</label>
-        <label><input type="checkbox" name="fade" checked>Slow fade</label>
+        <label class="check"><input type="checkbox" name="trail">Trails</label>
+        <label class="check"><input type="checkbox" name="glow">Glow</label>
+        <label class="check"><input type="checkbox" name="additive">Additive blend</label>
+        <label class="check"><input type="checkbox" name="fade" checked>Slow fade</label>
       </div>
     </fieldset>
   </div>
 
-  <div class="actions">
-    <button type="button" class="solid" id="bang">Big bang</button>
-    <button type="button" id="clear">Clear <kbd>c</kbd></button>
-    <button type="button" id="reset">Reset</button>
+  <div class="panel-foot">
+    <button type="button" class="button" id="bang">Big bang</button>
+    <button type="button" class="outline" id="clear">Clear <kbd>c</kbd></button>
+    <button type="button" class="outline" id="reset">Reset</button>
   </div>
 </form>
 
